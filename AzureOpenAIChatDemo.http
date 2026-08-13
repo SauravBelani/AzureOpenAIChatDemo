@@ -1,0 +1,38 @@
+@AzureOpenAIChatDemo_HostAddress = https://localhost:7297
+
+### Chat
+POST {{AzureOpenAIChatDemo_HostAddress}}/api/chat
+Content-Type: application/json
+
+{
+  "message": "Explain Dependency Injection in .NET"
+}
+
+### Chat with history
+POST {{AzureOpenAIChatDemo_HostAddress}}/api/chat
+Content-Type: application/json
+
+{
+  "message": "Give a short code example of constructor injection",
+  "history": [
+    {
+      "role": "user",
+      "content": "Explain Dependency Injection in .NET"
+    },
+    {
+      "role": "assistant",
+      "content": "Dependency Injection (DI) is a design pattern where dependencies are provided to a class rather than created inside it."
+    }
+  ]
+}
+
+### Stream (SSE)
+POST {{AzureOpenAIChatDemo_HostAddress}}/api/chat/stream
+Content-Type: application/json
+
+{
+  "message": "Explain Dependency Injection in .NET in three sentences"
+}
+
+### Health
+GET {{AzureOpenAIChatDemo_HostAddress}}/health
