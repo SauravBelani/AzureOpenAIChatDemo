@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using AzureOpenAIChatDemo.Models;
 using AzureOpenAIChatDemo.Services;
 using Microsoft.AspNetCore.Mvc;
@@ -15,6 +16,11 @@ namespace AzureOpenAIChatDemo.Controllers;
 [Produces("application/json")]
 public sealed class ChatController : ControllerBase
 {
+    private static readonly JsonSerializerOptions JsonNullIgnored = new()
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
     private readonly IOpenAIService _openAIService;
     private readonly ILogger<ChatController> _logger;
 
@@ -64,6 +70,8 @@ public sealed class ChatController : ControllerBase
     /// <remarks>
     /// Each event is a JSON object: <c>{"content":"..."}</c>.
     /// A final event <c>{"done":true}</c> signals completion.
+    /// When history was compacted, that event also includes
+    /// <c>conversationSummary</c> and <c>retainedHistoryCount</c>.
     /// </remarks>
     /// <param name="request">The chat request containing the user message and optional history.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -92,17 +100,25 @@ public sealed class ChatController : ControllerBase
         Response.Headers.CacheControl = "no-cache";
         Response.Headers.Connection = "keep-alive";
 
-        await foreach (string chunk in _openAIService
+        ChatStreamResult stream = await _openAIService
             .StreamChatCompletionAsync(request, cancellationToken)
-            .ConfigureAwait(false))
+            .ConfigureAwait(false);
+
+        await foreach (string chunk in stream.Tokens.ConfigureAwait(false))
         {
             var payload = JsonSerializer.Serialize(new { content = chunk });
             await WriteSseEventAsync(payload, cancellationToken).ConfigureAwait(false);
             await Response.Body.FlushAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        await WriteSseEventAsync(JsonSerializer.Serialize(new { done = true }), cancellationToken)
-            .ConfigureAwait(false);
+        var donePayload = JsonSerializer.Serialize(new
+        {
+            done = true,
+            conversationSummary = stream.ConversationSummary,
+            retainedHistoryCount = stream.RetainedHistoryCount
+        }, JsonNullIgnored);
+
+        await WriteSseEventAsync(donePayload, cancellationToken).ConfigureAwait(false);
         await Response.Body.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
 

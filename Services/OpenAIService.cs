@@ -16,6 +16,7 @@ public sealed class OpenAIService : IOpenAIService
 {
     private readonly ChatClient _chatClient;
     private readonly AzureOpenAIOptions _options;
+    private readonly IConversationHistoryCompactor _historyCompactor;
     private readonly ILogger<OpenAIService> _logger;
 
     /// <summary>
@@ -24,13 +25,16 @@ public sealed class OpenAIService : IOpenAIService
     public OpenAIService(
         AzureOpenAIClient azureOpenAIClient,
         IOptions<AzureOpenAIOptions> options,
+        IConversationHistoryCompactor historyCompactor,
         ILogger<OpenAIService> logger)
     {
         ArgumentNullException.ThrowIfNull(azureOpenAIClient);
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(historyCompactor);
         ArgumentNullException.ThrowIfNull(logger);
 
         _options = options.Value;
+        _historyCompactor = historyCompactor;
         _logger = logger;
         _chatClient = azureOpenAIClient.GetChatClient(_options.DeploymentName);
     }
@@ -42,7 +46,8 @@ public sealed class OpenAIService : IOpenAIService
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var messages = BuildMessages(request, systemPrompt: _options.SystemPrompt);
+        var (messages, compacted) = await PrepareMessagesAsync(request, cancellationToken)
+            .ConfigureAwait(false);
 
         _logger.LogInformation(
             "Sending chat completion request to deployment '{Deployment}' with {MessageCount} message(s).",
@@ -62,7 +67,7 @@ public sealed class OpenAIService : IOpenAIService
                 result.Value.FinishReason,
                 answer.Length);
 
-            return new ChatResponse { Answer = answer };
+            return CreateResponse(answer, compacted);
         }
         catch (ClientResultException ex)
         {
@@ -75,18 +80,31 @@ public sealed class OpenAIService : IOpenAIService
     }
 
     /// <inheritdoc />
-    public async IAsyncEnumerable<string> StreamChatCompletionAsync(
+    public async Task<ChatStreamResult> StreamChatCompletionAsync(
         ChatRequest request,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var messages = BuildMessages(request, systemPrompt: _options.SystemPrompt);
+        var (messages, compacted) = await PrepareMessagesAsync(request, cancellationToken)
+            .ConfigureAwait(false);
 
         _logger.LogInformation(
             "Starting streaming chat completion for deployment '{Deployment}'.",
             _options.DeploymentName);
 
+        return new ChatStreamResult
+        {
+            Tokens = StreamTokensAsync(messages, cancellationToken),
+            ConversationSummary = compacted.Compacted ? compacted.Summary : null,
+            RetainedHistoryCount = compacted.Compacted ? compacted.RetainedHistoryCount : null
+        };
+    }
+
+    private async IAsyncEnumerable<string> StreamTokensAsync(
+        IReadOnlyList<ChatMessage> messages,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
         AsyncCollectionResult<StreamingChatCompletionUpdate> updates =
             _chatClient.CompleteChatStreamingAsync(messages, cancellationToken: cancellationToken);
 
@@ -105,24 +123,49 @@ public sealed class OpenAIService : IOpenAIService
         _logger.LogInformation("Streaming chat completion finished.");
     }
 
-    private static List<ChatMessage> BuildMessages(ChatRequest request, string systemPrompt)
+    private async Task<(List<ChatMessage> Messages, CompactedConversation Compacted)> PrepareMessagesAsync(
+        ChatRequest request,
+        CancellationToken cancellationToken)
     {
+        CompactedConversation compacted = await _historyCompactor
+            .CompactAsync(request.History, request.ConversationSummary, cancellationToken)
+            .ConfigureAwait(false);
+
+        return (BuildMessages(request.Message, _options.SystemPrompt, compacted), compacted);
+    }
+
+    private static ChatResponse CreateResponse(string answer, CompactedConversation compacted)
+    {
+        return new ChatResponse
+        {
+            Answer = answer,
+            ConversationSummary = compacted.Compacted ? compacted.Summary : null,
+            RetainedHistoryCount = compacted.Compacted ? compacted.RetainedHistoryCount : null
+        };
+    }
+
+    private static List<ChatMessage> BuildMessages(
+        string userMessage,
+        string systemPrompt,
+        CompactedConversation compacted)
+    {
+        var systemContent = string.IsNullOrWhiteSpace(compacted.Summary)
+            ? systemPrompt
+            : $"{systemPrompt}{Environment.NewLine}{Environment.NewLine}Conversation summary so far:{Environment.NewLine}{compacted.Summary}";
+
         var messages = new List<ChatMessage>
         {
-            new SystemChatMessage(systemPrompt)
+            new SystemChatMessage(systemContent)
         };
 
-        if (request.History is { Count: > 0 })
+        foreach (var turn in compacted.RecentHistory)
         {
-            foreach (var turn in request.History)
-            {
-                messages.Add(turn.Role.Equals("assistant", StringComparison.OrdinalIgnoreCase)
-                    ? new AssistantChatMessage(turn.Content)
-                    : new UserChatMessage(turn.Content));
-            }
+            messages.Add(turn.Role.Equals("assistant", StringComparison.OrdinalIgnoreCase)
+                ? new AssistantChatMessage(turn.Content)
+                : new UserChatMessage(turn.Content));
         }
 
-        messages.Add(new UserChatMessage(request.Message));
+        messages.Add(new UserChatMessage(userMessage));
         return messages;
     }
 

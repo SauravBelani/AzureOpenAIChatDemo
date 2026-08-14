@@ -8,6 +8,7 @@ A simple ASP.NET Core Web API that demonstrates **Azure OpenAI Chat Completions*
 - `POST /api/chat` — non-streaming chat completion
 - `POST /api/chat/stream` — Server-Sent Events (SSE) streaming
 - Conversation history support
+- Automatic conversation-history summarization (keeps prompts from growing without bound)
 - System prompt: *"You are a helpful .NET expert."*
 - Strongly typed configuration (`AzureOpenAIOptions`)
 - XML comments + Swagger UI at `/swagger`
@@ -28,13 +29,17 @@ AzureOpenAIChatDemo/
 │   └── ChatController.cs
 ├── Services/
 │   ├── IOpenAIService.cs
-│   └── OpenAIService.cs
+│   ├── OpenAIService.cs
+│   ├── IConversationHistoryCompactor.cs
+│   └── ConversationHistoryCompactor.cs
 ├── Models/
 │   ├── ChatRequest.cs
 │   ├── ChatResponse.cs
+│   ├── ChatStreamResult.cs
 │   └── ErrorResponse.cs
 ├── Configuration/
-│   └── AzureOpenAIOptions.cs
+│   ├── AzureOpenAIOptions.cs
+│   └── HistorySummarizationOptions.cs
 ├── Middleware/
 │   └── ExceptionHandlingMiddleware.cs
 ├── wwwroot/                 # Chat UI
@@ -61,7 +66,13 @@ Edit `appsettings.json` (or preferably `appsettings.Development.json` / user sec
     "Endpoint": "https://YOUR-RESOURCE.openai.azure.com/",
     "ApiKey": "YOUR_API_KEY",
     "DeploymentName": "YOUR_DEPLOYMENT_NAME",
-    "SystemPrompt": "You are a helpful .NET expert."
+    "SystemPrompt": "You are a helpful .NET expert.",
+    "HistorySummarization": {
+      "Enabled": true,
+      "MaxHistoryMessages": 4,
+      "KeepRecentMessages": 2,
+      "MaxHistoryCharacters": 1500
+    }
   }
 }
 ```
@@ -103,7 +114,7 @@ The chat UI opens at the root URL, typically:
 
 Check the exact ports in `Properties/launchSettings.json`.
 
-The UI keeps conversation history in the browser and sends it with each request. Toggle **Stream** to use SSE (`/api/chat/stream`) or turn it off for a single JSON response (`/api/chat`).
+The UI keeps conversation history in the browser and sends it with each request. When the history grows past the configured limits, the API summarizes older turns into a running `conversationSummary` and keeps only the most recent messages. The on-screen transcript is unchanged; only the prompt sent to Azure OpenAI is compacted. Toggle **Stream** to use SSE (`/api/chat/stream`) or turn it off for a single JSON response (`/api/chat`).
 
 ## API usage
 
@@ -137,6 +148,18 @@ Response:
 }
 ```
 
+When history is compacted, the JSON response also includes:
+
+```json
+{
+  "answer": "...",
+  "conversationSummary": "The user asked about DI in .NET. The assistant explained the pattern and lifetimes.",
+  "retainedHistoryCount": 2
+}
+```
+
+Send `conversationSummary` back on the next request and keep only the last `retainedHistoryCount` items from the history you just sent (plus the current turn).
+
 ### Streaming (SSE)
 
 `POST /api/chat/stream`
@@ -148,8 +171,10 @@ data: {"content":"Dependency"}
 
 data: {"content":" Injection"}
 
-data: {"done":true}
+data: {"done":true,"conversationSummary":"...","retainedHistoryCount":2}
 ```
+
+`conversationSummary` and `retainedHistoryCount` are omitted from the final event when history was not compacted.
 
 #### curl example
 
@@ -162,8 +187,10 @@ curl -N -X POST "https://localhost:7xxx/api/chat/stream" \
 ## Architecture notes
 
 - `AzureOpenAIClient` is registered as a **singleton** (thread-safe, reusable).
-- `IOpenAIService` / `OpenAIService` are **scoped**.
+- `IOpenAIService` / `OpenAIService` and `IConversationHistoryCompactor` / `ConversationHistoryCompactor` are **scoped**.
 - Controllers stay thin; Azure OpenAI calls live in the service layer.
+- `ConversationHistoryCompactor` summarizes older turns when message count or character length exceeds `AzureOpenAI:HistorySummarization` limits, then `OpenAIService` sends the summary plus recent turns to the model.
+- If summarization itself fails, recent turns are still truncated so the prompt cannot grow without bound.
 - `ExceptionHandlingMiddleware` maps Azure / client failures to consistent JSON errors.
 
 ## Security notes

@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Microsoft.Extensions.Options;
 
 namespace AzureOpenAIChatDemo.Configuration;
 
@@ -36,4 +37,10 @@ public sealed class AzureOpenAIOptions
     /// System prompt applied to every chat request.
     /// </summary>
     public string SystemPrompt { get; set; } = "You are a helpful .NET expert.";
+
+    /// <summary>
+    /// Conversation history summarization settings.
+    /// </summary>
+    [ValidateObjectMembers]
+    public HistorySummarizationOptions HistorySummarization { get; set; } = new();
 }

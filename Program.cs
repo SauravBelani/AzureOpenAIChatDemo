@@ -66,6 +66,7 @@ static Uri NormalizeAzureOpenAIEndpoint(string endpoint)
     return uri;
 }
 
+builder.Services.AddScoped<IConversationHistoryCompactor, ConversationHistoryCompactor>();
 builder.Services.AddScoped<IOpenAIService, OpenAIService>();
 
 builder.Services.AddHealthChecks()

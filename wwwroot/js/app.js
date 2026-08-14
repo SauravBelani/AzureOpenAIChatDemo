@@ -9,6 +9,8 @@ const streamToggle = document.getElementById("streamToggle");
 
 /** @type {{ role: "user" | "assistant", content: string }[]} */
 let history = [];
+/** @type {string | null} */
+let conversationSummary = null;
 let abortController = null;
 
 renderEmptyState();
@@ -69,6 +71,7 @@ clearBtn.addEventListener("click", () => {
     abortController.abort();
   }
   history = [];
+  conversationSummary = null;
   messagesEl.innerHTML = "";
   setStatus("");
   renderEmptyState();
@@ -84,6 +87,36 @@ input.addEventListener("keydown", (event) => {
   }
 });
 
+function buildPayload(message) {
+  return {
+    message,
+    history: history.slice(0, -1),
+    conversationSummary: conversationSummary || undefined,
+  };
+}
+
+/**
+ * Replaces older API history with the server-provided summary window.
+ * The visible transcript in the DOM is left unchanged.
+ * @param {string | null | undefined} summary
+ * @param {number | null | undefined} retainedCount
+ */
+function applyHistoryCompaction(summary, retainedCount) {
+  if (typeof retainedCount !== "number") {
+    return;
+  }
+
+  const currentUser = history.at(-1);
+  const sent = history.slice(0, -1);
+  history = sent.slice(-retainedCount);
+  if (currentUser) {
+    history.push(currentUser);
+  }
+  if (typeof summary === "string" && summary.trim()) {
+    conversationSummary = summary;
+  }
+}
+
 /**
  * @param {string} message
  * @param {AbortSignal} signal
@@ -92,10 +125,7 @@ async function sendOnce(message, signal) {
   const response = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      message,
-      history: history.slice(0, -1),
-    }),
+    body: JSON.stringify(buildPayload(message)),
     signal,
   });
 
@@ -106,6 +136,7 @@ async function sendOnce(message, signal) {
   const data = await response.json();
   const answer = data.answer ?? "";
   appendMessage("assistant", answer || "(empty response)");
+  applyHistoryCompaction(data.conversationSummary, data.retainedHistoryCount);
   history.push({ role: "assistant", content: answer });
 }
 
@@ -117,10 +148,7 @@ async function sendStreaming(message, signal) {
   const response = await fetch("/api/chat/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      message,
-      history: history.slice(0, -1),
-    }),
+    body: JSON.stringify(buildPayload(message)),
     signal,
   });
 
@@ -173,6 +201,7 @@ async function sendStreaming(message, signal) {
       }
 
       if (event.done) {
+        applyHistoryCompaction(event.conversationSummary, event.retainedHistoryCount);
         continue;
       }
 
@@ -220,7 +249,7 @@ function renderEmptyState() {
   empty.className = "empty";
   empty.innerHTML = `
     <h1>Start a conversation</h1>
-    <p>Ask about .NET, DI, or Azure OpenAI. Prior turns are sent as history so follow-ups stay in context.</p>
+    <p>Ask about .NET, DI, or Azure OpenAI. Older turns are summarized automatically so follow-ups stay in context without growing the prompt indefinitely.</p>
   `;
   messagesEl.appendChild(empty);
 }

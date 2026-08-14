@@ -18,8 +18,18 @@ public sealed class ChatRequest
 
     /// <summary>
     /// Optional prior conversation turns for multi-turn chat.
+    /// Send only turns that have not already been folded into
+    /// <see cref="ConversationSummary"/>.
     /// </summary>
     public IReadOnlyList<ChatHistoryMessage>? History { get; init; }
+
+    /// <summary>
+    /// Optional running summary of older turns already compacted
+    /// on a previous request. Send this back unchanged until the
+    /// API returns a newer summary.
+    /// </summary>
+    [MaxLength(8000, ErrorMessage = "Conversation summary cannot exceed 8000 characters.")]
+    public string? ConversationSummary { get; init; }
 }
 
 /// <summary>
